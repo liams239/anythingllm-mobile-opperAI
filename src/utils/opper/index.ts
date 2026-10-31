@@ -190,7 +190,15 @@ export async function generateOpperImage({ prompt, size, referenceImage, setting
     const cost = typeof parsed?.meta?.cost === 'number' && Number.isFinite(parsed.meta.cost) ? parsed.meta.cost : undefined;
     const usedModel = Array.isArray(parsed?.meta?.models_used) && typeof parsed.meta.models_used[0] === 'string' ? parsed.meta.models_used[0] : undefined;
 
-    const image = await imageFromResponse(parsed, settings, signal);
+    let image;
+    try {
+        image = await imageFromResponse(parsed, settings, signal);
+    } catch (error) {
+        // Say which model was asked for and which one answered, to trace routing problems
+        const asked = settings.model || 'Opper default';
+        const answered = usedModel && usedModel !== settings.model ? `, answered by ${usedModel}` : '';
+        throw new Error(`${error instanceof Error ? error.message : String(error)} [model: ${asked}${answered}]`);
+    }
     return { ...image, cost, model: usedModel ?? (settings.model || undefined) };
 }
 
@@ -236,7 +244,15 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
  */
 export async function imageFromResponse(parsed: any, settings: OpperSettings, signal?: AbortSignal | null): Promise<{ base64: string; mimeType: string }> {
     const data = parsed?.data ?? {};
-    const candidate: unknown = data.image ?? data.images?.[0]?.image ?? data.images?.[0] ?? data.url ?? data.image_url;
+    let candidate: unknown = data.image ?? data.images?.[0]?.image ?? data.images?.[0] ?? data.url ?? data.image_url;
+    // A text answer (Opper routed the call to a language model) can still carry the image as a
+    // data: URI, a link or bare base64
+    if (!candidate && typeof data.text === 'string') {
+        const text = data.text.trim();
+        candidate = /data:image\/[a-z+.-]+;base64,[A-Za-z0-9+/=]+/i.exec(text)?.[0]
+            ?? /https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i.exec(text)?.[0]
+            ?? (/^[A-Za-z0-9+/=\s]{200,}$/.test(text) ? text : undefined);
+    }
     if (typeof candidate === 'string' && candidate) {
         if (/^https?:\/\//i.test(candidate)) return download(candidate, signal);
         const match = /^data:([^;]+);base64,(.*)$/s.exec(candidate);
@@ -261,7 +277,8 @@ export async function imageFromResponse(parsed: any, settings: OpperSettings, si
 
     // Say what did come back, so the problem can be traced
     const fields = Object.keys(data).join(', ') || 'none';
-    throw new Error(`Opper returned no image (data fields: ${fields}${parsed?.meta?.status ? `, status: ${parsed.meta.status}` : ''})`);
+    const said = typeof data.text === 'string' && data.text.trim() ? `, text: "${data.text.trim().slice(0, 200)}"` : '';
+    throw new Error(`Opper returned no image (data fields: ${fields}${parsed?.meta?.status ? `, status: ${parsed.meta.status}` : ''}${said})`);
 }
 
 /** File extension for an image MIME type */

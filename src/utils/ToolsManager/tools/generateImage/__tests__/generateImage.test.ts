@@ -239,8 +239,14 @@ describe('reading Opper\'s answer', () => {
         jest.useRealTimers();
     });
 
-    test('says which fields came back when there is no image', async () => {
+    test('says which fields came back when there is no image, with the start of any text', async () => {
         await expect(imageFromResponse({ data: { result: 'x' }, meta: { status: 'done' } }, settings)).rejects.toThrow('data fields: result, status: done');
+        await expect(imageFromResponse({ data: { text: 'The image shows a garden with stairs' } }, settings)).rejects.toThrow('text: "The image shows a garden with stairs"');
+    });
+
+    test('finds an image inside a text answer', async () => {
+        const png = 'iVBORw0KGgoAAAAN';
+        expect(await imageFromResponse({ data: { text: `Here it is: data:image/png;base64,${png}` } }, settings)).toEqual({ base64: png, mimeType: 'image/png' });
     });
 });
 
@@ -252,4 +258,14 @@ test('stops after two image attempts in one reply', async () => {
     const third = await generateImage.execute({ prompt: 'a' }, jest.fn());
     expect(third).toMatch(/already tried twice/);
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/functions/'))).toHaveLength(2);
+});
+
+test('an error names the model that was asked for', async () => {
+    await saveOpperSettings({ apiKey: 'op-key', model: 'xai/grok-imagine-image-2.0' });
+    fetchMock.mockImplementation(async (url: string) => (String(url).includes('/functions/')
+        ? okResponse({ data: { text: 'I cannot edit images' }, meta: { models_used: ['openai/gpt-5'] } })
+        : { ok: true, status: 200, json: async () => ({ models: [] }), text: async () => '{}' }));
+    const result = await generateImage.execute({ prompt: 'a' }, jest.fn());
+    expect(result).toMatch(/text: "I cannot edit images"/);
+    expect(result).toMatch(/\[model: xai\/grok-imagine-image-2\.0, answered by openai\/gpt-5\]/);
 });
